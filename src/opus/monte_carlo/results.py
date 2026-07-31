@@ -6,6 +6,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Generic, TypeVar
 
+import pandas as pd
+
+from opus.sampling import SampleSet
+
 
 OutputT_co = TypeVar(
     "OutputT_co",
@@ -108,4 +112,258 @@ class FailedRun:
             stage=stage,
             error_type=type(error).__name__,
             error_message=error_message,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class MonteCarloResult(Generic[OutputT_co]):
+    """Aggregate result from a completed Monte Carlo campaign.
+
+    Every sample must have exactly one associated outcome: either a
+    ``SuccessfulRun`` or a ``FailedRun``.
+
+    Attributes
+    ----------
+    samples:
+        Original sampled input matrix and its metadata.
+    successful_runs:
+        Successfully completed deterministic runs.
+    failed_runs:
+        Runs that failed during parameter application or runner execution.
+    """
+
+    samples: SampleSet
+    successful_runs: tuple[SuccessfulRun[OutputT_co], ...]
+    failed_runs: tuple[FailedRun, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.samples, SampleSet):
+            raise TypeError("samples must be a SampleSet instance")
+
+        if not isinstance(self.successful_runs, tuple):
+            raise TypeError("successful_runs must be a tuple")
+
+        if not isinstance(self.failed_runs, tuple):
+            raise TypeError("failed_runs must be a tuple")
+
+        if not all(
+            isinstance(run, SuccessfulRun)
+            for run in self.successful_runs
+        ):
+            raise TypeError(
+                "successful_runs must contain only SuccessfulRun instances"
+            )
+
+        if not all(
+            isinstance(run, FailedRun)
+            for run in self.failed_runs
+        ):
+            raise TypeError(
+                "failed_runs must contain only FailedRun instances"
+            )
+
+        successful_indices = tuple(
+            run.sample_index
+            for run in self.successful_runs
+        )
+        failed_indices = tuple(
+            run.sample_index
+            for run in self.failed_runs
+        )
+
+        self._validate_unique_indices(
+            indices=successful_indices,
+            record_type="successful",
+        )
+        self._validate_unique_indices(
+            indices=failed_indices,
+            record_type="failed",
+        )
+
+        overlap = set(successful_indices) & set(failed_indices)
+
+        if overlap:
+            formatted_indices = ", ".join(
+                str(index)
+                for index in sorted(overlap)
+            )
+            raise ValueError(
+                "sample indices cannot appear in both successful and "
+                f"failed runs: {formatted_indices}"
+            )
+
+        all_indices = successful_indices + failed_indices
+        expected_indices = set(range(len(self.samples)))
+        actual_indices = set(all_indices)
+
+        out_of_range = sorted(
+            index
+            for index in actual_indices
+            if index not in expected_indices
+        )
+
+        if out_of_range:
+            formatted_indices = ", ".join(
+                str(index)
+                for index in out_of_range
+            )
+            raise ValueError(
+                "run records contain sample indices outside the "
+                f"SampleSet range: {formatted_indices}"
+            )
+
+        missing_indices = sorted(
+            expected_indices - actual_indices
+        )
+
+        if missing_indices:
+            formatted_indices = ", ".join(
+                str(index)
+                for index in missing_indices
+            )
+            raise ValueError(
+                "every sample must have exactly one run record; "
+                f"missing sample indices: {formatted_indices}"
+            )
+
+    @staticmethod
+    def _validate_unique_indices(
+        indices: tuple[int, ...],
+        record_type: str,
+    ) -> None:
+        """Ensure one record type does not contain duplicate indices."""
+
+        if len(indices) == len(set(indices)):
+            return
+
+        duplicate_indices = sorted(
+            {
+                index
+                for index in indices
+                if indices.count(index) > 1
+            }
+        )
+
+        formatted_indices = ", ".join(
+            str(index)
+            for index in duplicate_indices
+        )
+
+        raise ValueError(
+            f"{record_type} run indices must be unique; "
+            f"duplicates: {formatted_indices}"
+        )
+
+    @property
+    def number_of_samples(self) -> int:
+        """Return the number of sampled parameter sets."""
+
+        return len(self.samples)
+
+    @property
+    def number_of_successes(self) -> int:
+        """Return the number of successful runs."""
+
+        return len(self.successful_runs)
+
+    @property
+    def number_of_failures(self) -> int:
+        """Return the number of failed runs."""
+
+        return len(self.failed_runs)
+
+    @property
+    def success_rate(self) -> float:
+        """Return the fraction of samples that completed successfully."""
+
+        return self.number_of_successes / self.number_of_samples
+
+    @property
+    def failure_rate(self) -> float:
+        """Return the fraction of samples that failed."""
+
+        return self.number_of_failures / self.number_of_samples
+
+    @property
+    def successful_indices(self) -> tuple[int, ...]:
+        """Return successful sample indices in stored record order."""
+
+        return tuple(
+            run.sample_index
+            for run in self.successful_runs
+        )
+
+    @property
+    def failed_indices(self) -> tuple[int, ...]:
+        """Return failed sample indices in stored record order."""
+
+        return tuple(
+            run.sample_index
+            for run in self.failed_runs
+        )
+
+    @property
+    def outputs(self) -> tuple[OutputT_co, ...]:
+        """Return successful runner outputs in stored record order."""
+
+        return tuple(
+            run.output
+            for run in self.successful_runs
+        )
+
+    def status_dataframe(self) -> pd.DataFrame:
+        """Return one status row for every original sample.
+
+        Returns
+        -------
+        pandas.DataFrame
+            Table ordered by ``sample_id`` with success/failure status
+            and failure diagnostics.
+        """
+
+        successful_by_index = {
+            run.sample_index: run
+            for run in self.successful_runs
+        }
+        failed_by_index = {
+            run.sample_index: run
+            for run in self.failed_runs
+        }
+
+        records: list[dict[str, object]] = []
+
+        for sample_index in range(self.number_of_samples):
+            if sample_index in successful_by_index:
+                records.append(
+                    {
+                        "sample_id": sample_index,
+                        "status": "success",
+                        "stage": None,
+                        "error_type": None,
+                        "error_message": None,
+                    }
+                )
+                continue
+
+            failed_run = failed_by_index[sample_index]
+
+            records.append(
+                {
+                    "sample_id": sample_index,
+                    "status": "failed",
+                    "stage": failed_run.stage.value,
+                    "error_type": failed_run.error_type,
+                    "error_message": failed_run.error_message,
+                }
+            )
+
+        return pd.DataFrame.from_records(
+            records,
+            columns=[
+                "sample_id",
+                "status",
+                "stage",
+                "error_type",
+                "error_message",
+            ],
         )

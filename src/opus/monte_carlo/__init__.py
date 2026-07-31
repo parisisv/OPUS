@@ -3,11 +3,13 @@
 from .results import (
     FailedRun,
     FailureStage,
+    MonteCarloResult,
     SuccessfulRun,
 )
 
 __all__ = [
     "FailedRun",
     "FailureStage",
+    "MonteCarloResult",
     "SuccessfulRun",
 ]
