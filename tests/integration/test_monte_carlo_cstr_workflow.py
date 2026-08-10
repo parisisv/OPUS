@@ -5,7 +5,11 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from opus.analysis import SteadyStateTolerance
+from opus.analysis import (
+    CSTRTrajectoryExtractor,
+    SteadyStateTolerance,
+    build_monte_carlo_trajectory_data,
+)
 from opus.core.configuration import (
     SimulationConfiguration,
     SolverConfiguration,
@@ -256,3 +260,52 @@ def test_real_cstr_monte_carlo_workflow(
         baseline_parameters.kinetics.activation_energy
         == 50_000.0
     )
+
+
+    trajectory_data = build_monte_carlo_trajectory_data(
+        result=result,
+        extractor=CSTRTrajectoryExtractor(),
+    )
+
+    assert (
+        trajectory_data.number_of_samples
+        == NUMBER_OF_SAMPLES
+    )
+
+    assert trajectory_data.sample_ids == (
+        0,
+        1,
+        2,
+    )
+
+    assert trajectory_data.trajectory_names == (
+        "concentration",
+        "temperature",
+    )
+
+    assert (
+        trajectory_data.number_of_time_points
+        == simulation_configuration.time.number_of_evaluation_points
+    )
+
+    assert trajectory_data[
+        "concentration"
+    ].shape == (
+        NUMBER_OF_SAMPLES,
+        simulation_configuration.time.number_of_evaluation_points,
+    )
+
+    assert trajectory_data[
+        "temperature"
+    ].shape == (
+        NUMBER_OF_SAMPLES,
+        simulation_configuration.time.number_of_evaluation_points,
+    )
+
+    assert np.isfinite(
+        trajectory_data["concentration"]
+    ).all()
+
+    assert np.isfinite(
+        trajectory_data["temperature"]
+    ).all()
